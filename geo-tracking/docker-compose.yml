@@ -1,0 +1,203 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: ${DOCKER_DB_DATABASE:-geo_tracking}
+      MYSQL_USER: ${DOCKER_DB_USERNAME:-geo_user}
+      MYSQL_PASSWORD: ${DOCKER_DB_PASSWORD:-geo_secret}
+      MYSQL_ROOT_PASSWORD: ${DOCKER_MYSQL_ROOT_PASSWORD:-root_secret}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - geo-net
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: any
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  migrate:
+    image: ${DOCKER_IMAGE_PREFIX:-}geo-tracking-app:${DOCKER_IMAGE_TAG:-latest}
+    environment:
+      APP_NAME: "GeoTracking Fleet"
+      APP_ENV: ${DOCKER_APP_ENV:-production}
+      APP_DEBUG: ${DOCKER_APP_DEBUG:-false}
+      APP_KEY: ${DOCKER_APP_KEY:-base64:qZ+5ToNpFVQWMNrNXsERQpPN/DJygelKs2U/HBrxfgQ=}
+      APP_URL: ${DOCKER_APP_URL:-https://fleet.local}
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_DATABASE: ${DOCKER_DB_DATABASE:-geo_tracking}
+      DB_USERNAME: ${DOCKER_DB_USERNAME:-geo_user}
+      DB_PASSWORD: ${DOCKER_DB_PASSWORD:-geo_secret}
+      SESSION_DRIVER: database
+      CACHE_STORE: database
+      QUEUE_CONNECTION: database
+      DASHCAM_USE_S3: ${DASHCAM_USE_S3:-false}
+    command:
+      - sh
+      - -c
+      - |
+        until php -r "new PDO('mysql:host=mysql;port=3306;dbname=' . getenv('DB_DATABASE'), getenv('DB_USERNAME'), getenv('DB_PASSWORD'));"; do
+          echo "Waiting for MySQL to accept connections..."
+          sleep 2
+        done
+        php artisan migrate --force && php artisan db:seed --force
+    networks:
+      - geo-net
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 10
+
+  app:
+    image: ${DOCKER_IMAGE_PREFIX:-}geo-tracking-app:${DOCKER_IMAGE_TAG:-latest}
+    environment:
+      APP_NAME: "GeoTracking Fleet"
+      APP_ENV: ${DOCKER_APP_ENV:-production}
+      APP_DEBUG: ${DOCKER_APP_DEBUG:-false}
+      APP_KEY: ${DOCKER_APP_KEY:-base64:qZ+5ToNpFVQWMNrNXsERQpPN/DJygelKs2U/HBrxfgQ=}
+      APP_URL: ${DOCKER_APP_URL:-https://fleet.local}
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_DATABASE: ${DOCKER_DB_DATABASE:-geo_tracking}
+      DB_USERNAME: ${DOCKER_DB_USERNAME:-geo_user}
+      DB_PASSWORD: ${DOCKER_DB_PASSWORD:-geo_secret}
+      WAIT_FOR_DB_MIGRATIONS: "true"
+      SESSION_DRIVER: database
+      CACHE_STORE: database
+      QUEUE_CONNECTION: database
+      FILESYSTEM_DISK: local
+      DASHCAM_USE_S3: ${DASHCAM_USE_S3:-false}
+      DASHCAM_S3_PREFIX: ${DASHCAM_S3_PREFIX:-dashcam}
+      DASHCAM_S3_ACL: ${DASHCAM_S3_ACL:-public-read}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      AWS_BUCKET: ${AWS_BUCKET:-}
+      AWS_USE_PATH_STYLE_ENDPOINT: ${AWS_USE_PATH_STYLE_ENDPOINT:-false}
+    volumes:
+      - app_public_storage:/var/www/html/storage/app/public
+    networks:
+      - geo-net
+    deploy:
+      replicas: ${DOCKER_APP_REPLICAS:-3}
+      update_config:
+        parallelism: 1
+        delay: 5s
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        delay: 5s
+      restart_policy:
+        condition: on-failure
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1/up >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  nginx:
+    image: ${DOCKER_IMAGE_PREFIX:-}geo-tracking-nginx:${DOCKER_IMAGE_TAG:-latest}
+    ports:
+      - target: 80
+        published: ${DOCKER_HTTP_PORT:-8080}
+        protocol: tcp
+        mode: ingress
+      - target: 443
+        published: ${DOCKER_HTTPS_PORT:-443}
+        protocol: tcp
+        mode: ingress
+    networks:
+      - geo-net
+    deploy:
+      replicas: ${DOCKER_NGINX_REPLICAS:-1}
+      placement:
+        constraints:
+          - node.role == manager
+      update_config:
+        parallelism: 1
+        delay: 5s
+        order: start-first
+      restart_policy:
+        condition: on-failure
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1/nginx-health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis_data:/data
+    networks:
+      - geo-net
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: any
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  peer-calling:
+    image: ${DOCKER_IMAGE_PREFIX:-}geo-tracking-peer-calling:${DOCKER_IMAGE_TAG:-latest}
+    environment:
+      PORT: "4000"
+      REDIS_URL: redis://redis:6379
+      REDIS_REQUIRED: "true"
+      ENABLE_AUDIO_CALL: "true"
+      ENABLE_VIDEO_CALL: "true"
+      ENABLE_TEXT_CHAT: "true"
+    networks:
+      - geo-net
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: on-failure
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:4000/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+networks:
+  geo-net:
+    name: geo-tracking-net
+    driver: overlay
+    attachable: true
+
+volumes:
+  mysql_data:
+    name: geo-tracking-mysql-data
+  app_public_storage:
+    name: geo-tracking-public-storage
+  redis_data:
+    name: geo-tracking-redis-data
