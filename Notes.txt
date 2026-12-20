@@ -1,8 +1,11 @@
-cd /var/www/html/freelancer/repos/Tracking/geo-tracking
-	php -S 127.0.0.1:8000 -t public
-	 
-	Public Dash-Cam Transmitter: http://127.0.0.1:8000/
-	Admin Fleet Console: http://127.0.0.1:8000/admin (login: admin@fleet.local / admin12345)
 
 
 
+Admin Fleet Console: https://fleet.local/admin 
+Admin login: 
+	admin@fleet.local / admin12345
+
+Public Dash-Cam Transmitter: https://fleet.local/
+Driver Login : 
+	driver1@fleet.local / driver12345
+	driver2@fleet.local / driver12345
